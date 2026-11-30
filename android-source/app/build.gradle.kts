@@ -9,7 +9,7 @@ android {
         applicationId = "com.xmaitrader.pro"
         minSdk = 23
         targetSdk = 28
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
 }
