@@ -23,6 +23,10 @@ import android.graphics.drawable.GradientDrawable
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class FloatingService : Service() {
     private lateinit var wm: WindowManager
@@ -88,6 +92,97 @@ class FloatingService : Service() {
         wm.addView(b, p); bubble = b
     }
 
+    private fun ema(values: List<Double>, period: Int): Double {
+        val multiplier = 2.0 / (period + 1.0)
+        var value = values.take(period).average()
+        for (i in period until values.size) value = (values[i] - value) * multiplier + value
+        return value
+    }
+
+    private fun rsi(values: List<Double>, period: Int = 14): Double {
+        var gains = 0.0
+        var losses = 0.0
+        for (i in values.size - period until values.size) {
+            val change = values[i] - values[i - 1]
+            if (change > 0) gains += change else losses -= change
+        }
+        if (losses == 0.0) return 100.0
+        val averageGain = gains / period
+        val averageLoss = losses / period
+        return 100.0 - (100.0 / (1.0 + averageGain / averageLoss))
+    }
+
+    private fun parseUtcMillis(value: String): Long {
+        val normalized = value.take(19) + "Z"
+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return format.parse(normalized)?.time ?: 0L
+    }
+
+    private fun analyzeEurUsd(): String {
+        val quoteConn = URL("https://biquote.io/api/EURUSD").openConnection() as HttpURLConnection
+        quoteConn.connectTimeout = 10000
+        quoteConn.readTimeout = 10000
+        quoteConn.requestMethod = "GET"
+        val quoteStatus = quoteConn.responseCode
+        if (quoteStatus != 200) throw Exception("Cotización HTTP " + quoteStatus)
+        val quote = JSONObject(quoteConn.inputStream.bufferedReader().use { it.readText() })
+        quoteConn.disconnect()
+
+        val quoteAge = quote.optDouble("quoteAgeSeconds", 999999.0)
+        if (quote.optBoolean("stale", true) || quoteAge > 180.0 || quote.optString("marketState") != "open") {
+            return "WAIT — mercado cerrado o cotización antigua. No se genera señal."
+        }
+
+        val candleConn = URL("https://biquote.io/api/EURUSD/ohlc?interval=1m&limit=100").openConnection() as HttpURLConnection
+        candleConn.connectTimeout = 10000
+        candleConn.readTimeout = 10000
+        candleConn.requestMethod = "GET"
+        val candleStatus = candleConn.responseCode
+        if (candleStatus != 200) throw Exception("Velas M1 HTTP " + candleStatus)
+        val candleData = JSONObject(candleConn.inputStream.bufferedReader().use { it.readText() })
+        candleConn.disconnect()
+
+        val bars = candleData.optJSONArray("bars") ?: throw Exception("La API no devolvió velas")
+        val closed = mutableListOf<Pair<Long, Double>>()
+        for (i in 0 until bars.length()) {
+            val bar = bars.optJSONObject(i) ?: continue
+            if (bar.optBoolean("isOpen", false)) continue
+            val time = parseUtcMillis(bar.optString("openTime"))
+            val close = bar.optDouble("close", Double.NaN)
+            if (time > 0 && close.isFinite() && close > 0) closed.add(Pair(time, close))
+        }
+        val sorted = closed.sortedBy { it.first }
+        if (sorted.size < 30) return "WAIT — solo llegaron ${sorted.size} velas cerradas; necesitamos al menos 30."
+
+        val latestAgeSeconds = (System.currentTimeMillis() - (sorted.last().first + 60000L)) / 1000.0
+        if (latestAgeSeconds > 180.0 || latestAgeSeconds < -60.0) {
+            return "WAIT — las velas M1 no están suficientemente actualizadas."
+        }
+
+        val closes = sorted.map { it.second }
+        val ema9 = ema(closes, 9)
+        val ema21 = ema(closes, 21)
+        val current = closes.last()
+        val previous = closes[closes.size - 2]
+        val rsiValue = rsi(closes)
+        val direction = when {
+            ema9 > ema21 && current > ema9 && current > previous && rsiValue in 52.0..68.0 -> "BUY"
+            ema9 < ema21 && current < ema9 && current < previous && rsiValue in 32.0..48.0 -> "SELL"
+            else -> "WAIT"
+        }
+        val confidence = when (direction) {
+            "BUY", "SELL" -> "Condiciones técnicas alineadas"
+            else -> "No hay confirmación suficiente"
+        }
+        return "EUR/USD · M1\nSeñal: $direction\nPrecio: " + String.format(Locale.US, "%.5f", quote.optDouble("mid")) +
+            "\nEMA 9: " + String.format(Locale.US, "%.5f", ema9) +
+            "\nEMA 21: " + String.format(Locale.US, "%.5f", ema21) +
+            "\nRSI 14: " + String.format(Locale.US, "%.1f", rsiValue) +
+            "\nVelas cerradas: " + sorted.size +
+            "\n$confidence\nDatos externos de referencia; confirma el precio en XM. No garantiza resultados ni predice 60 segundos."
+    }
+
     private fun showPanel() {
         if (panel != null) {
             try { wm.removeView(panel) } catch (_: Exception) {}
@@ -103,40 +198,17 @@ class FloatingService : Service() {
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
         }
         val subtitle = TextView(this).apply {
-            text = "Listo para consultar EUR/USD"; textSize = 13f
+            text = "Analizador técnico EUR/USD · M1"; textSize = 13f
             setTextColor(Color.LTGRAY); setPadding(0, 8, 0, 16)
         }
         val analyze = Button(this).apply {
             text = "ANALIZAR"
             setOnClickListener {
                 this.isEnabled = false
-                subtitle.text = "Consultando cotización EUR/USD..."
+                subtitle.text = "Consultando cotización y velas M1..."
                 Thread {
-                    val result: String = try {
-                        val conn = URL("https://biquote.io/api/EURUSD").openConnection() as HttpURLConnection
-                        conn.connectTimeout = 10000
-                        conn.readTimeout = 10000
-                        conn.requestMethod = "GET"
-                        val status = conn.responseCode
-                        if (status != 200) throw Exception("HTTP " + status)
-                        val body = conn.inputStream.bufferedReader().use { it.readText() }
-                        conn.disconnect()
-                        val data = JSONObject(body)
-                        val stale = data.optBoolean("stale", true)
-                        val age = data.optDouble("quoteAgeSeconds", 999999.0)
-                        val state = data.optString("marketState", "unknown")
-                        if (stale || age > 300.0 || state != "open") {
-                            "WAIT — cotización antigua o mercado cerrado. No se genera señal."
-                        } else {
-                            "EUR/USD\nPrecio medio: " + data.optDouble("mid") +
-                                "\nBid: " + data.optDouble("bid") +
-                                "\nAsk: " + data.optDouble("ask") +
-                                "\nDato actualizado hace " + age.toInt() +
-                                " segundos.\nAún no hay señal BUY/SELL: primero validamos los datos."
-                        }
-                    } catch (e: Exception) {
-                        "WAIT — no se pudo obtener un dato fiable: " + (e.message ?: "error de conexión")
-                    }
+                    val result = try { analyzeEurUsd() }
+                    catch (e: Exception) { "WAIT — no se pudo completar el análisis: " + (e.message ?: "error de conexión") }
                     mainHandler.post {
                         subtitle.text = result
                         this.isEnabled = true
