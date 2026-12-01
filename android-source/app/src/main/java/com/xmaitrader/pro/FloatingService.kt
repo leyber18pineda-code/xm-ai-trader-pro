@@ -323,21 +323,21 @@ class FloatingService : Service() {
         val spreadPips = (ask - bid) * 10000.0
         val candleClose = last.close
         val midToClosePips = (mid - candleClose) * 10000.0
-        return "EUR/USD · M1\\nSEÑAL: $signal\\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
-            "\\nBid externo: " + String.format(Locale.US, "%.5f", bid) +
-            "\\nAsk externo: " + String.format(Locale.US, "%.5f", ask) +
-            "\\nÚltimo cierre M1: " + String.format(Locale.US, "%.5f", candleClose) +
-            "\\nDiferencia medio/cierre: " + String.format(Locale.US, "%.1f", midToClosePips) + " pips" +
-            "\\nEdad cotización: " + String.format(Locale.US, "%.1f", quoteAge) + " s" +
-            "\\nEMA 9: " + String.format(Locale.US, "%.5f", ema9) +
-            "\\nEMA 21: " + String.format(Locale.US, "%.5f", ema21) +
-            "\\nRSI 14: " + String.format(Locale.US, "%.1f", rsiValue) +
-            "\\nADX 14: " + String.format(Locale.US, "%.1f", adxValue) +
-            "\\nATR 14: " + String.format(Locale.US, "%.1f", atrPips) + " pips" +
-            "\\nConfirmaciones: $score/7" +
-            "\\nSpread externo: " + String.format(Locale.US, "%.1f", spreadPips) + " pips" +
-            "\\n$reason" +
-            "\\n\\nFuente externa BiQuote; no es una conexión directa a tu cuenta XM. Compara Bid externo con el precio de MT5. Las señales no garantizan resultados."
+        return "EUR/USD · M1\nSEÑAL: $signal\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
+            "\nBid externo: " + String.format(Locale.US, "%.5f", bid) +
+            "\nAsk externo: " + String.format(Locale.US, "%.5f", ask) +
+            "\nÚltimo cierre M1: " + String.format(Locale.US, "%.5f", candleClose) +
+            "\nDiferencia medio/cierre: " + String.format(Locale.US, "%.1f", midToClosePips) + " pips" +
+            "\nEdad cotización: " + String.format(Locale.US, "%.1f", quoteAge) + " s" +
+            "\nEMA 9: " + String.format(Locale.US, "%.5f", ema9) +
+            "\nEMA 21: " + String.format(Locale.US, "%.5f", ema21) +
+            "\nRSI 14: " + String.format(Locale.US, "%.1f", rsiValue) +
+            "\nADX 14: " + String.format(Locale.US, "%.1f", adxValue) +
+            "\nATR 14: " + String.format(Locale.US, "%.1f", atrPips) + " pips" +
+            "\nConfirmaciones: $score/7" +
+            "\nSpread externo: " + String.format(Locale.US, "%.1f", spreadPips) + " pips" +
+            "\n$reason" +
+            "\n\nFuente externa BiQuote; no es una conexión directa a tu cuenta XM. Compara Bid externo con el precio de MT5. Las señales no garantizan resultados."
     }
 
     private fun showPanel() {
