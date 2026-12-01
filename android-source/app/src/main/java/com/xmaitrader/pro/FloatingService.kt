@@ -130,48 +130,94 @@ class FloatingService : Service() {
         return value
     }
 
+    // RSI de Wilder: suaviza ganancias y pérdidas para evitar saltos por una sola vela.
     private fun rsi(values: List<Double>, period: Int = 14): Double {
-        var gains = 0.0
-        var losses = 0.0
-        for (i in values.size - period until values.size) {
+        if (values.size <= period) return 50.0
+        var averageGain = 0.0
+        var averageLoss = 0.0
+        for (i in 1..period) {
             val change = values[i] - values[i - 1]
-            if (change > 0) gains += change else losses -= change
+            if (change > 0.0) averageGain += change else averageLoss -= change
         }
-        if (losses == 0.0) return if (gains == 0.0) 50.0 else 100.0
-        if (gains == 0.0) return 0.0
-        val averageGain = gains / period
-        val averageLoss = losses / period
-        return 100.0 - (100.0 / (1.0 + averageGain / averageLoss))
+        averageGain /= period
+        averageLoss /= period
+        for (i in (period + 1) until values.size) {
+            val change = values[i] - values[i - 1]
+            val gain = max(0.0, change)
+            val loss = max(0.0, -change)
+            averageGain = ((averageGain * (period - 1)) + gain) / period
+            averageLoss = ((averageLoss * (period - 1)) + loss) / period
+        }
+        if (averageLoss == 0.0) return if (averageGain == 0.0) 50.0 else 100.0
+        if (averageGain == 0.0) return 0.0
+        val relativeStrength = averageGain / averageLoss
+        return 100.0 - (100.0 / (1.0 + relativeStrength))
     }
 
     private fun trueRange(bar: EurUsdBar, previousClose: Double): Double =
         max(bar.high - bar.low, max(abs(bar.high - previousClose), abs(bar.low - previousClose)))
 
+    // ATR de Wilder usando suavizado recursivo, como en el indicador estándar.
     private fun atr(bars: List<EurUsdBar>, period: Int = 14): Double {
-        val ranges = (bars.size - period until bars.size).map { i ->
-            trueRange(bars[i], bars[i - 1].close)
+        if (bars.size <= period) return 0.0
+        var smoothedTr = 0.0
+        for (i in 1..period) {
+            smoothedTr += trueRange(bars[i], bars[i - 1].close)
         }
-        return ranges.average()
+        for (i in (period + 1) until bars.size) {
+            val tr = trueRange(bars[i], bars[i - 1].close)
+            smoothedTr = smoothedTr - (smoothedTr / period) + tr
+        }
+        return smoothedTr / period
     }
 
+    // ADX de Wilder: suaviza TR, +DM y -DM antes de calcular DI, DX y ADX.
+    // El cálculo anterior promediaba DX sin el suavizado de Wilder y podía saturarse en 100.
     private fun adx(bars: List<EurUsdBar>, period: Int = 14): Double {
-        val start = max(1, bars.size - period * 2)
-        val dxValues = mutableListOf<Double>()
-        for (i in start until bars.size) {
+        if (bars.size < (period * 2) + 1) return 0.0
+
+        var smoothedTr = 0.0
+        var smoothedPlusDm = 0.0
+        var smoothedMinusDm = 0.0
+
+        for (i in 1..period) {
             val current = bars[i]
             val previous = bars[i - 1]
             val upMove = current.high - previous.high
             val downMove = previous.low - current.low
-            val plusDm = if (upMove > downMove && upMove > 0) upMove else 0.0
-            val minusDm = if (downMove > upMove && downMove > 0) downMove else 0.0
-            val tr = trueRange(current, previous.close)
-            if (tr <= 0.0) continue
-            val plusDi = 100.0 * plusDm / tr
-            val minusDi = 100.0 * minusDm / tr
-            val sum = plusDi + minusDi
-            if (sum > 0.0) dxValues.add(100.0 * abs(plusDi - minusDi) / sum)
+            smoothedPlusDm += if (upMove > downMove && upMove > 0.0) upMove else 0.0
+            smoothedMinusDm += if (downMove > upMove && downMove > 0.0) downMove else 0.0
+            smoothedTr += trueRange(current, previous.close)
         }
-        return if (dxValues.isEmpty()) 0.0 else dxValues.takeLast(period).average()
+
+        val dxValues = mutableListOf<Double>()
+        for (i in period until bars.size) {
+            if (i > period) {
+                val current = bars[i]
+                val previous = bars[i - 1]
+                val upMove = current.high - previous.high
+                val downMove = previous.low - current.low
+                val plusDm = if (upMove > downMove && upMove > 0.0) upMove else 0.0
+                val minusDm = if (downMove > upMove && downMove > 0.0) downMove else 0.0
+                smoothedTr = smoothedTr - (smoothedTr / period) + trueRange(current, previous.close)
+                smoothedPlusDm = smoothedPlusDm - (smoothedPlusDm / period) + plusDm
+                smoothedMinusDm = smoothedMinusDm - (smoothedMinusDm / period) + minusDm
+            }
+
+            if (smoothedTr <= 0.0) continue
+            val plusDi = 100.0 * smoothedPlusDm / smoothedTr
+            val minusDi = 100.0 * smoothedMinusDm / smoothedTr
+            val diSum = plusDi + minusDi
+            val dx = if (diSum <= 0.0) 0.0 else 100.0 * abs(plusDi - minusDi) / diSum
+            dxValues.add(dx)
+        }
+
+        if (dxValues.size < period) return 0.0
+        var adxValue = dxValues.take(period).average()
+        for (i in period until dxValues.size) {
+            adxValue = ((adxValue * (period - 1)) + dxValues[i]) / period
+        }
+        return adxValue.coerceIn(0.0, 100.0)
     }
 
     private fun analyzeEurUsd(): String {
@@ -275,16 +321,23 @@ class FloatingService : Service() {
         }
         val atrPips = atrValue * 10000.0
         val spreadPips = (ask - bid) * 10000.0
-        return "EUR/USD · M1\nSEÑAL: $signal\nPrecio medio: " + String.format(Locale.US, "%.5f", mid) +
-            "\nEMA 9: " + String.format(Locale.US, "%.5f", ema9) +
-            "\nEMA 21: " + String.format(Locale.US, "%.5f", ema21) +
-            "\nRSI 14: " + String.format(Locale.US, "%.1f", rsiValue) +
-            "\nADX 14: " + String.format(Locale.US, "%.1f", adxValue) +
-            "\nATR 14: " + String.format(Locale.US, "%.1f", atrPips) + " pips" +
-            "\nConfirmaciones: $score/7" +
-            "\nSpread externo: " + String.format(Locale.US, "%.1f", spreadPips) + " pips" +
-            "\n$reason" +
-            "\n\nDatos externos de referencia; no son una conexión directa a tu cuenta XM. Confirma precio y spread en MT5. Las señales no garantizan resultados."
+        val candleClose = last.close
+        val midToClosePips = (mid - candleClose) * 10000.0
+        return "EUR/USD · M1\\nSEÑAL: $signal\\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
+            "\\nBid externo: " + String.format(Locale.US, "%.5f", bid) +
+            "\\nAsk externo: " + String.format(Locale.US, "%.5f", ask) +
+            "\\nÚltimo cierre M1: " + String.format(Locale.US, "%.5f", candleClose) +
+            "\\nDiferencia medio/cierre: " + String.format(Locale.US, "%.1f", midToClosePips) + " pips" +
+            "\\nEdad cotización: " + String.format(Locale.US, "%.1f", quoteAge) + " s" +
+            "\\nEMA 9: " + String.format(Locale.US, "%.5f", ema9) +
+            "\\nEMA 21: " + String.format(Locale.US, "%.5f", ema21) +
+            "\\nRSI 14: " + String.format(Locale.US, "%.1f", rsiValue) +
+            "\\nADX 14: " + String.format(Locale.US, "%.1f", adxValue) +
+            "\\nATR 14: " + String.format(Locale.US, "%.1f", atrPips) + " pips" +
+            "\\nConfirmaciones: $score/7" +
+            "\\nSpread externo: " + String.format(Locale.US, "%.1f", spreadPips) + " pips" +
+            "\\n$reason" +
+            "\\n\\nFuente externa BiQuote; no es una conexión directa a tu cuenta XM. Compara Bid externo con el precio de MT5. Las señales no garantizan resultados."
     }
 
     private fun showPanel() {
