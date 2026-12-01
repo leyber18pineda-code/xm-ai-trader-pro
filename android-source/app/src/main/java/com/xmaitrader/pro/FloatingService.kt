@@ -270,6 +270,12 @@ class FloatingService : Service() {
 
         val last = bars.last()
         val previous = bars[bars.size - 2]
+        val atrPips = atrValue * 10000.0
+        val spreadPips = (ask - bid) * 10000.0
+        // En M1 no se permite una señal si el spread consume una parte excesiva
+        // del rango medio: evita recomendar entradas con coste mayor que el movimiento esperado.
+        val maxAllowedSpreadPips = min(0.8, atrPips * 0.5)
+        val spreadAcceptable = spreadPips <= maxAllowedSpreadPips
         val candleRange = max(0.0000001, last.high - last.low)
         val bodyRatio = abs(last.close - last.open) / candleRange
         val closePosition = (last.close - last.low) / candleRange
@@ -299,6 +305,7 @@ class FloatingService : Service() {
         val sellCore = sellChecks[0] && sellChecks[1] && sellChecks[4]
 
         val signal = when {
+            !spreadAcceptable -> "WAIT"
             buyCore && buyScore >= 6 -> "BUY"
             sellCore && sellScore >= 6 -> "SELL"
             else -> "WAIT"
@@ -312,6 +319,7 @@ class FloatingService : Service() {
             "BUY" -> "Tendencia alcista con confirmaciones técnicas."
             "SELL" -> "Tendencia bajista con confirmaciones técnicas."
             else -> when {
+                !spreadAcceptable -> "Spread demasiado alto para el ATR actual: se evita la entrada."
                 !buyCore && !sellCore -> "Falta alineación de tendencia y fuerza."
                 adxValue < 18.0 -> "Movimiento débil o lateral: ADX inferior a 18."
                 rsiValue > 68.0 -> "Impulso alto: evita perseguir una posible sobrecompra."
@@ -319,8 +327,6 @@ class FloatingService : Service() {
                 else -> "Las confirmaciones no están suficientemente alineadas."
             }
         }
-        val atrPips = atrValue * 10000.0
-        val spreadPips = (ask - bid) * 10000.0
         val candleClose = last.close
         val midToClosePips = (mid - candleClose) * 10000.0
         return "EUR/USD · M1\nSEÑAL: $signal\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
