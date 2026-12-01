@@ -24,9 +24,19 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+private data class EurUsdBar(
+    val time: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double
+)
 
 class FloatingService : Service() {
     private lateinit var wm: WindowManager
@@ -92,6 +102,27 @@ class FloatingService : Service() {
         wm.addView(b, p); bubble = b
     }
 
+    private fun openJson(url: String): JSONObject {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 10000
+        connection.readTimeout = 10000
+        connection.requestMethod = "GET"
+        try {
+            val status = connection.responseCode
+            if (status != 200) throw Exception("HTTP $status")
+            return JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun parseUtcMillis(value: String): Long {
+        val normalized = value.take(19) + "Z"
+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return format.parse(normalized)?.time ?: 0L
+    }
+
     private fun ema(values: List<Double>, period: Int): Double {
         val multiplier = 2.0 / (period + 1.0)
         var value = values.take(period).average()
@@ -106,81 +137,154 @@ class FloatingService : Service() {
             val change = values[i] - values[i - 1]
             if (change > 0) gains += change else losses -= change
         }
-        if (losses == 0.0) return 100.0
+        if (losses == 0.0) return if (gains == 0.0) 50.0 else 100.0
+        if (gains == 0.0) return 0.0
         val averageGain = gains / period
         val averageLoss = losses / period
         return 100.0 - (100.0 / (1.0 + averageGain / averageLoss))
     }
 
-    private fun parseUtcMillis(value: String): Long {
-        val normalized = value.take(19) + "Z"
-        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US)
-        format.timeZone = TimeZone.getTimeZone("UTC")
-        return format.parse(normalized)?.time ?: 0L
+    private fun trueRange(bar: EurUsdBar, previousClose: Double): Double =
+        max(bar.high - bar.low, max(abs(bar.high - previousClose), abs(bar.low - previousClose)))
+
+    private fun atr(bars: List<EurUsdBar>, period: Int = 14): Double {
+        val ranges = (bars.size - period until bars.size).map { i ->
+            trueRange(bars[i], bars[i - 1].close)
+        }
+        return ranges.average()
+    }
+
+    private fun adx(bars: List<EurUsdBar>, period: Int = 14): Double {
+        val start = max(1, bars.size - period * 2)
+        val dxValues = mutableListOf<Double>()
+        for (i in start until bars.size) {
+            val current = bars[i]
+            val previous = bars[i - 1]
+            val upMove = current.high - previous.high
+            val downMove = previous.low - current.low
+            val plusDm = if (upMove > downMove && upMove > 0) upMove else 0.0
+            val minusDm = if (downMove > upMove && downMove > 0) downMove else 0.0
+            val tr = trueRange(current, previous.close)
+            if (tr <= 0.0) continue
+            val plusDi = 100.0 * plusDm / tr
+            val minusDi = 100.0 * minusDm / tr
+            val sum = plusDi + minusDi
+            if (sum > 0.0) dxValues.add(100.0 * abs(plusDi - minusDi) / sum)
+        }
+        return if (dxValues.isEmpty()) 0.0 else dxValues.takeLast(period).average()
     }
 
     private fun analyzeEurUsd(): String {
-        val quoteConn = URL("https://biquote.io/api/EURUSD").openConnection() as HttpURLConnection
-        quoteConn.connectTimeout = 10000
-        quoteConn.readTimeout = 10000
-        quoteConn.requestMethod = "GET"
-        val quoteStatus = quoteConn.responseCode
-        if (quoteStatus != 200) throw Exception("Cotización HTTP " + quoteStatus)
-        val quote = JSONObject(quoteConn.inputStream.bufferedReader().use { it.readText() })
-        quoteConn.disconnect()
-
+        val quote = openJson("https://biquote.io/api/EURUSD")
         val quoteAge = quote.optDouble("quoteAgeSeconds", 999999.0)
-        if (quote.optBoolean("stale", true) || quoteAge > 180.0 || quote.optString("marketState") != "open") {
-            return "WAIT — mercado cerrado o cotización antigua. No se genera señal."
+        if (quote.optBoolean("stale", true) || quoteAge > 90.0 || quote.optString("marketState") != "open") {
+            return "EUR/USD · M1\nSEÑAL: WAIT\nMercado cerrado o cotización antigua.\nNo se genera señal con datos desactualizados."
+        }
+        val mid = quote.optDouble("mid", Double.NaN)
+        val bid = quote.optDouble("bid", Double.NaN)
+        val ask = quote.optDouble("ask", Double.NaN)
+        if (!mid.isFinite() || !bid.isFinite() || !ask.isFinite() || mid <= 0.0 || ask < bid) {
+            return "EUR/USD · M1\nSEÑAL: WAIT\nLa cotización recibida no es válida."
         }
 
-        val candleConn = URL("https://biquote.io/api/EURUSD/ohlc?interval=1m&limit=100").openConnection() as HttpURLConnection
-        candleConn.connectTimeout = 10000
-        candleConn.readTimeout = 10000
-        candleConn.requestMethod = "GET"
-        val candleStatus = candleConn.responseCode
-        if (candleStatus != 200) throw Exception("Velas M1 HTTP " + candleStatus)
-        val candleData = JSONObject(candleConn.inputStream.bufferedReader().use { it.readText() })
-        candleConn.disconnect()
-
-        val bars = candleData.optJSONArray("bars") ?: throw Exception("La API no devolvió velas")
-        val closed = mutableListOf<Pair<Long, Double>>()
-        for (i in 0 until bars.length()) {
-            val bar = bars.optJSONObject(i) ?: continue
+        val candleData = openJson("https://biquote.io/api/EURUSD/ohlc?interval=1m&limit=100")
+        val barsJson = candleData.optJSONArray("bars") ?: throw Exception("La API no devolvió velas M1")
+        val parsed = mutableListOf<EurUsdBar>()
+        for (i in 0 until barsJson.length()) {
+            val bar = barsJson.optJSONObject(i) ?: continue
             if (bar.optBoolean("isOpen", false)) continue
             val time = parseUtcMillis(bar.optString("openTime"))
+            val open = bar.optDouble("open", Double.NaN)
+            val high = bar.optDouble("high", Double.NaN)
+            val low = bar.optDouble("low", Double.NaN)
             val close = bar.optDouble("close", Double.NaN)
-            if (time > 0 && close.isFinite() && close > 0) closed.add(Pair(time, close))
+            if (time > 0 && open.isFinite() && high.isFinite() && low.isFinite() && close.isFinite() &&
+                low > 0.0 && high >= max(open, close) && low <= min(open, close) && high >= low) {
+                parsed.add(EurUsdBar(time, open, high, low, close))
+            }
         }
-        val sorted = closed.sortedBy { it.first }
-        if (sorted.size < 30) return "WAIT — solo llegaron ${sorted.size} velas cerradas; necesitamos al menos 30."
+        val bars = parsed.distinctBy { it.time }.sortedBy { it.time }
+        if (bars.size < 40) return "EUR/USD · M1\nSEÑAL: WAIT\nSolo hay ${bars.size} velas M1 válidas; se necesitan al menos 40."
 
-        val latestAgeSeconds = (System.currentTimeMillis() - (sorted.last().first + 60000L)) / 1000.0
-        if (latestAgeSeconds > 180.0 || latestAgeSeconds < -60.0) {
-            return "WAIT — las velas M1 no están suficientemente actualizadas."
+        val latestAgeSeconds = (System.currentTimeMillis() - (bars.last().time + 60000L)) / 1000.0
+        if (latestAgeSeconds > 90.0 || latestAgeSeconds < -60.0) {
+            return "EUR/USD · M1\nSEÑAL: WAIT\nLas velas están retrasadas o tienen una hora inválida."
         }
 
-        val closes = sorted.map { it.second }
+        val closes = bars.map { it.close }
         val ema9 = ema(closes, 9)
         val ema21 = ema(closes, 21)
-        val current = closes.last()
-        val previous = closes[closes.size - 2]
+        val ema9Previous = ema(closes.dropLast(3), 9)
         val rsiValue = rsi(closes)
-        val direction = when {
-            ema9 > ema21 && current > ema9 && current > previous && rsiValue in 52.0..68.0 -> "BUY"
-            ema9 < ema21 && current < ema9 && current < previous && rsiValue in 32.0..48.0 -> "SELL"
+        val atrValue = atr(bars)
+        val adxValue = adx(bars)
+        if (atrValue <= 0.0 || !atrValue.isFinite()) {
+            return "EUR/USD · M1\nSEÑAL: WAIT\nNo se pudo calcular la volatilidad."
+        }
+
+        val last = bars.last()
+        val previous = bars[bars.size - 2]
+        val candleRange = max(0.0000001, last.high - last.low)
+        val bodyRatio = abs(last.close - last.open) / candleRange
+        val closePosition = (last.close - last.low) / candleRange
+        val emaGapAtr = abs(ema9 - ema21) / atrValue
+
+        val buyChecks = listOf(
+            ema9 > ema21,
+            last.close > ema9,
+            ema9 > ema9Previous,
+            rsiValue in 52.0..68.0,
+            adxValue >= 18.0,
+            last.close > previous.close && last.close > last.open,
+            bodyRatio >= 0.35 && closePosition >= 0.65 && emaGapAtr >= 0.08
+        )
+        val sellChecks = listOf(
+            ema9 < ema21,
+            last.close < ema9,
+            ema9 < ema9Previous,
+            rsiValue in 32.0..48.0,
+            adxValue >= 18.0,
+            last.close < previous.close && last.close < last.open,
+            bodyRatio >= 0.35 && closePosition <= 0.35 && emaGapAtr >= 0.08
+        )
+        val buyScore = buyChecks.count { it }
+        val sellScore = sellChecks.count { it }
+        val buyCore = buyChecks[0] && buyChecks[1] && buyChecks[4]
+        val sellCore = sellChecks[0] && sellChecks[1] && sellChecks[4]
+
+        val signal = when {
+            buyCore && buyScore >= 6 -> "BUY"
+            sellCore && sellScore >= 6 -> "SELL"
             else -> "WAIT"
         }
-        val confidence = when (direction) {
-            "BUY", "SELL" -> "Condiciones técnicas alineadas"
-            else -> "No hay confirmación suficiente"
+        val score = when (signal) {
+            "BUY" -> buyScore
+            "SELL" -> sellScore
+            else -> max(buyScore, sellScore)
         }
-        return "EUR/USD · M1\nSeñal: $direction\nPrecio: " + String.format(Locale.US, "%.5f", quote.optDouble("mid")) +
+        val reason = when (signal) {
+            "BUY" -> "Tendencia alcista con confirmaciones técnicas."
+            "SELL" -> "Tendencia bajista con confirmaciones técnicas."
+            else -> when {
+                !buyCore && !sellCore -> "Falta alineación de tendencia y fuerza."
+                adxValue < 18.0 -> "Movimiento débil o lateral: ADX inferior a 18."
+                rsiValue > 68.0 -> "Impulso alto: evita perseguir una posible sobrecompra."
+                rsiValue < 32.0 -> "Impulso bajo: evita perseguir una posible sobreventa."
+                else -> "Las confirmaciones no están suficientemente alineadas."
+            }
+        }
+        val atrPips = atrValue * 10000.0
+        val spreadPips = (ask - bid) * 10000.0
+        return "EUR/USD · M1\nSEÑAL: $signal\nPrecio medio: " + String.format(Locale.US, "%.5f", mid) +
             "\nEMA 9: " + String.format(Locale.US, "%.5f", ema9) +
             "\nEMA 21: " + String.format(Locale.US, "%.5f", ema21) +
             "\nRSI 14: " + String.format(Locale.US, "%.1f", rsiValue) +
-            "\nVelas cerradas: " + sorted.size +
-            "\n$confidence\nDatos externos de referencia; confirma el precio en XM. No garantiza resultados ni predice 60 segundos."
+            "\nADX 14: " + String.format(Locale.US, "%.1f", adxValue) +
+            "\nATR 14: " + String.format(Locale.US, "%.1f", atrPips) + " pips" +
+            "\nConfirmaciones: $score/7" +
+            "\nSpread externo: " + String.format(Locale.US, "%.1f", spreadPips) + " pips" +
+            "\n$reason" +
+            "\n\nDatos externos de referencia; no son una conexión directa a tu cuenta XM. Confirma precio y spread en MT5. Las señales no garantizan resultados."
     }
 
     private fun showPanel() {
@@ -208,7 +312,7 @@ class FloatingService : Service() {
                 subtitle.text = "Consultando cotización y velas M1..."
                 Thread {
                     val result = try { analyzeEurUsd() }
-                    catch (e: Exception) { "WAIT — no se pudo completar el análisis: " + (e.message ?: "error de conexión") }
+                    catch (e: Exception) { "EUR/USD · M1\nSEÑAL: WAIT\nNo se pudo completar el análisis: " + (e.message ?: "error de conexión") }
                     mainHandler.post {
                         subtitle.text = result
                         this.isEnabled = true
@@ -227,7 +331,7 @@ class FloatingService : Service() {
         val p = params(680, WindowManager.LayoutParams.WRAP_CONTENT).apply {
             width = (resources.displayMetrics.widthPixels * 0.88f).toInt()
             x = (resources.displayMetrics.widthPixels * 0.06f).toInt()
-            y = (resources.displayMetrics.heightPixels * 0.25f).toInt()
+            y = (resources.displayMetrics.heightPixels * 0.20f).toInt()
             flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
         }
         wm.addView(box, p); panel = box
