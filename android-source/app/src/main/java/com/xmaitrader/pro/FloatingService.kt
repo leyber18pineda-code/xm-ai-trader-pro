@@ -223,7 +223,7 @@ class FloatingService : Service() {
     private fun analyzeEurUsd(): String {
         val quote = openJson("https://biquote.io/api/EURUSD")
         val quoteAge = quote.optDouble("quoteAgeSeconds", 999999.0)
-        if (quote.optBoolean("stale", true) || quoteAge > 90.0 || quote.optString("marketState") != "open") {
+        if (quote.optBoolean("stale", true) || quoteAge > 10.0 || quote.optString("marketState") != "open") {
             return "EUR/USD · M1\nSEÑAL: WAIT\nMercado cerrado o cotización antigua.\nNo se genera señal con datos desactualizados."
         }
         val mid = quote.optDouble("mid", Double.NaN)
@@ -236,10 +236,13 @@ class FloatingService : Service() {
         val candleData = openJson("https://biquote.io/api/EURUSD/ohlc?interval=1m&limit=100")
         val barsJson = candleData.optJSONArray("bars") ?: throw Exception("La API no devolvió velas M1")
         val parsed = mutableListOf<EurUsdBar>()
+        val nowMillis = System.currentTimeMillis()
         for (i in 0 until barsJson.length()) {
             val bar = barsJson.optJSONObject(i) ?: continue
             if (bar.optBoolean("isOpen", false)) continue
             val time = parseUtcMillis(bar.optString("openTime"))
+            // Admitir solo velas cuyo minuto completo terminó hace al menos 2 segundos.
+            if (time <= 0L || time + 62000L > nowMillis) continue
             val open = bar.optDouble("open", Double.NaN)
             val high = bar.optDouble("high", Double.NaN)
             val low = bar.optDouble("low", Double.NaN)
@@ -252,8 +255,8 @@ class FloatingService : Service() {
         val bars = parsed.distinctBy { it.time }.sortedBy { it.time }
         if (bars.size < 40) return "EUR/USD · M1\nSEÑAL: WAIT\nSolo hay ${bars.size} velas M1 válidas; se necesitan al menos 40."
 
-        val latestAgeSeconds = (System.currentTimeMillis() - (bars.last().time + 60000L)) / 1000.0
-        if (latestAgeSeconds > 90.0 || latestAgeSeconds < -60.0) {
+        val latestAgeSeconds = (nowMillis - (bars.last().time + 60000L)) / 1000.0
+        if (latestAgeSeconds > 90.0 || latestAgeSeconds < 0.0) {
             return "EUR/USD · M1\nSEÑAL: WAIT\nLas velas están retrasadas o tienen una hora inválida."
         }
 
@@ -270,6 +273,11 @@ class FloatingService : Service() {
 
         val last = bars.last()
         val previous = bars[bars.size - 2]
+        val analysisPrefs = getSharedPreferences("xm_ai_trader_pro", MODE_PRIVATE)
+        val lastAnalyzedCandle = analysisPrefs.getLong("last_eurusd_m1_candle", 0L)
+        if (last.time <= lastAnalyzedCandle) {
+            return "EUR/USD · M1\\nSEÑAL: WAIT\\nEsta vela M1 cerrada ya fue analizada. Espera al cierre de la siguiente vela para una nueva señal."
+        }
         val atrPips = atrValue * 10000.0
         val spreadPips = (ask - bid) * 10000.0
         // En M1 no se permite una señal si el spread consume una parte excesiva
@@ -329,7 +337,9 @@ class FloatingService : Service() {
         }
         val candleClose = last.close
         val midToClosePips = (mid - candleClose) * 10000.0
-        return "EUR/USD · M1\nSEÑAL: $signal\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
+        // Recordar la vela evaluada para impedir repetir una señal al pulsar ANALIZAR.
+        analysisPrefs.edit().putLong("last_eurusd_m1_candle", last.time).apply()
+        return "EUR/USD · M1\\nSEÑAL: $signal\\nVela M1 cerrada: confirmada\\nPrecio medio externo: \nSEÑAL: $signal\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
             "\nBid externo: " + String.format(Locale.US, "%.5f", bid) +
             "\nAsk externo: " + String.format(Locale.US, "%.5f", ask) +
             "\nÚltimo cierre M1: " + String.format(Locale.US, "%.5f", candleClose) +
