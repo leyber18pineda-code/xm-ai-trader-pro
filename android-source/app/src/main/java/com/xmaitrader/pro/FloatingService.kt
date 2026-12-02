@@ -276,7 +276,7 @@ class FloatingService : Service() {
         val analysisPrefs = getSharedPreferences("xm_ai_trader_pro", MODE_PRIVATE)
         val lastAnalyzedCandle = analysisPrefs.getLong("last_eurusd_m1_candle", 0L)
         if (last.time <= lastAnalyzedCandle) {
-            return "EUR/USD · M1\\nSEÑAL: WAIT\\nEsta vela M1 cerrada ya fue analizada. Espera al cierre de la siguiente vela para una nueva señal."
+            return "EUR/USD · M1\nSEÑAL: WAIT\nEsta vela M1 cerrada ya fue analizada. Espera al cierre de la siguiente vela para una nueva señal."
         }
         val atrPips = atrValue * 10000.0
         val spreadPips = (ask - bid) * 10000.0
@@ -339,7 +339,7 @@ class FloatingService : Service() {
         val midToClosePips = (mid - candleClose) * 10000.0
         // Recordar la vela evaluada para impedir repetir una señal al pulsar ANALIZAR.
         analysisPrefs.edit().putLong("last_eurusd_m1_candle", last.time).apply()
-        return "EUR/USD · M1\\nSEÑAL: $signal\\nVela M1 cerrada: confirmada\\nPrecio medio externo: \nSEÑAL: $signal\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
+        return "EUR/USD · M1\nSEÑAL: $signal\nVela M1 cerrada: confirmada\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
             "\nBid externo: " + String.format(Locale.US, "%.5f", bid) +
             "\nAsk externo: " + String.format(Locale.US, "%.5f", ask) +
             "\nÚltimo cierre M1: " + String.format(Locale.US, "%.5f", candleClose) +
