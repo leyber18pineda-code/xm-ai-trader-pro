@@ -21,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.graphics.drawable.GradientDrawable
 import org.json.JSONObject
+import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
 import java.text.SimpleDateFormat
@@ -130,54 +131,100 @@ class FloatingService : Service() {
         return value
     }
 
+    // RSI de Wilder: suaviza ganancias y pérdidas para evitar saltos por una sola vela.
     private fun rsi(values: List<Double>, period: Int = 14): Double {
-        var gains = 0.0
-        var losses = 0.0
-        for (i in values.size - period until values.size) {
+        if (values.size <= period) return 50.0
+        var averageGain = 0.0
+        var averageLoss = 0.0
+        for (i in 1..period) {
             val change = values[i] - values[i - 1]
-            if (change > 0) gains += change else losses -= change
+            if (change > 0.0) averageGain += change else averageLoss -= change
         }
-        if (losses == 0.0) return if (gains == 0.0) 50.0 else 100.0
-        if (gains == 0.0) return 0.0
-        val averageGain = gains / period
-        val averageLoss = losses / period
-        return 100.0 - (100.0 / (1.0 + averageGain / averageLoss))
+        averageGain /= period
+        averageLoss /= period
+        for (i in (period + 1) until values.size) {
+            val change = values[i] - values[i - 1]
+            val gain = max(0.0, change)
+            val loss = max(0.0, -change)
+            averageGain = ((averageGain * (period - 1)) + gain) / period
+            averageLoss = ((averageLoss * (period - 1)) + loss) / period
+        }
+        if (averageLoss == 0.0) return if (averageGain == 0.0) 50.0 else 100.0
+        if (averageGain == 0.0) return 0.0
+        val relativeStrength = averageGain / averageLoss
+        return 100.0 - (100.0 / (1.0 + relativeStrength))
     }
 
     private fun trueRange(bar: EurUsdBar, previousClose: Double): Double =
         max(bar.high - bar.low, max(abs(bar.high - previousClose), abs(bar.low - previousClose)))
 
+    // ATR de Wilder usando suavizado recursivo, como en el indicador estándar.
     private fun atr(bars: List<EurUsdBar>, period: Int = 14): Double {
-        val ranges = (bars.size - period until bars.size).map { i ->
-            trueRange(bars[i], bars[i - 1].close)
+        if (bars.size <= period) return 0.0
+        var smoothedTr = 0.0
+        for (i in 1..period) {
+            smoothedTr += trueRange(bars[i], bars[i - 1].close)
         }
-        return ranges.average()
+        for (i in (period + 1) until bars.size) {
+            val tr = trueRange(bars[i], bars[i - 1].close)
+            smoothedTr = smoothedTr - (smoothedTr / period) + tr
+        }
+        return smoothedTr / period
     }
 
+    // ADX de Wilder: suaviza TR, +DM y -DM antes de calcular DI, DX y ADX.
+    // El cálculo anterior promediaba DX sin el suavizado de Wilder y podía saturarse en 100.
     private fun adx(bars: List<EurUsdBar>, period: Int = 14): Double {
-        val start = max(1, bars.size - period * 2)
-        val dxValues = mutableListOf<Double>()
-        for (i in start until bars.size) {
+        if (bars.size < (period * 2) + 1) return 0.0
+
+        var smoothedTr = 0.0
+        var smoothedPlusDm = 0.0
+        var smoothedMinusDm = 0.0
+
+        for (i in 1..period) {
             val current = bars[i]
             val previous = bars[i - 1]
             val upMove = current.high - previous.high
             val downMove = previous.low - current.low
-            val plusDm = if (upMove > downMove && upMove > 0) upMove else 0.0
-            val minusDm = if (downMove > upMove && downMove > 0) downMove else 0.0
-            val tr = trueRange(current, previous.close)
-            if (tr <= 0.0) continue
-            val plusDi = 100.0 * plusDm / tr
-            val minusDi = 100.0 * minusDm / tr
-            val sum = plusDi + minusDi
-            if (sum > 0.0) dxValues.add(100.0 * abs(plusDi - minusDi) / sum)
+            smoothedPlusDm += if (upMove > downMove && upMove > 0.0) upMove else 0.0
+            smoothedMinusDm += if (downMove > upMove && downMove > 0.0) downMove else 0.0
+            smoothedTr += trueRange(current, previous.close)
         }
-        return if (dxValues.isEmpty()) 0.0 else dxValues.takeLast(period).average()
+
+        val dxValues = mutableListOf<Double>()
+        for (i in period until bars.size) {
+            if (i > period) {
+                val current = bars[i]
+                val previous = bars[i - 1]
+                val upMove = current.high - previous.high
+                val downMove = previous.low - current.low
+                val plusDm = if (upMove > downMove && upMove > 0.0) upMove else 0.0
+                val minusDm = if (downMove > upMove && downMove > 0.0) downMove else 0.0
+                smoothedTr = smoothedTr - (smoothedTr / period) + trueRange(current, previous.close)
+                smoothedPlusDm = smoothedPlusDm - (smoothedPlusDm / period) + plusDm
+                smoothedMinusDm = smoothedMinusDm - (smoothedMinusDm / period) + minusDm
+            }
+
+            if (smoothedTr <= 0.0) continue
+            val plusDi = 100.0 * smoothedPlusDm / smoothedTr
+            val minusDi = 100.0 * smoothedMinusDm / smoothedTr
+            val diSum = plusDi + minusDi
+            val dx = if (diSum <= 0.0) 0.0 else 100.0 * abs(plusDi - minusDi) / diSum
+            dxValues.add(dx)
+        }
+
+        if (dxValues.size < period) return 0.0
+        var adxValue = dxValues.take(period).average()
+        for (i in period until dxValues.size) {
+            adxValue = ((adxValue * (period - 1)) + dxValues[i]) / period
+        }
+        return adxValue.coerceIn(0.0, 100.0)
     }
 
     private fun analyzeEurUsd(): String {
         val quote = openJson("https://biquote.io/api/EURUSD")
         val quoteAge = quote.optDouble("quoteAgeSeconds", 999999.0)
-        if (quote.optBoolean("stale", true) || quoteAge > 90.0 || quote.optString("marketState") != "open") {
+        if (quote.optBoolean("stale", true) || quoteAge > 10.0 || quote.optString("marketState") != "open") {
             return "EUR/USD · M1\nSEÑAL: WAIT\nMercado cerrado o cotización antigua.\nNo se genera señal con datos desactualizados."
         }
         val mid = quote.optDouble("mid", Double.NaN)
@@ -190,10 +237,13 @@ class FloatingService : Service() {
         val candleData = openJson("https://biquote.io/api/EURUSD/ohlc?interval=1m&limit=100")
         val barsJson = candleData.optJSONArray("bars") ?: throw Exception("La API no devolvió velas M1")
         val parsed = mutableListOf<EurUsdBar>()
+        val nowMillis = System.currentTimeMillis()
         for (i in 0 until barsJson.length()) {
             val bar = barsJson.optJSONObject(i) ?: continue
             if (bar.optBoolean("isOpen", false)) continue
             val time = parseUtcMillis(bar.optString("openTime"))
+            // Admitir solo velas cuyo minuto completo terminó hace al menos 2 segundos.
+            if (time <= 0L || time + 62000L > nowMillis) continue
             val open = bar.optDouble("open", Double.NaN)
             val high = bar.optDouble("high", Double.NaN)
             val low = bar.optDouble("low", Double.NaN)
@@ -206,8 +256,8 @@ class FloatingService : Service() {
         val bars = parsed.distinctBy { it.time }.sortedBy { it.time }
         if (bars.size < 40) return "EUR/USD · M1\nSEÑAL: WAIT\nSolo hay ${bars.size} velas M1 válidas; se necesitan al menos 40."
 
-        val latestAgeSeconds = (System.currentTimeMillis() - (bars.last().time + 60000L)) / 1000.0
-        if (latestAgeSeconds > 90.0 || latestAgeSeconds < -60.0) {
+        val latestAgeSeconds = (nowMillis - (bars.last().time + 60000L)) / 1000.0
+        if (latestAgeSeconds > 90.0 || latestAgeSeconds < 0.0) {
             return "EUR/USD · M1\nSEÑAL: WAIT\nLas velas están retrasadas o tienen una hora inválida."
         }
 
@@ -224,6 +274,48 @@ class FloatingService : Service() {
 
         val last = bars.last()
         val previous = bars[bars.size - 2]
+        val analysisPrefs = getSharedPreferences("xm_ai_trader_pro", MODE_PRIVATE)
+
+        // Evaluación simulada a cinco minutos, usando Bid/Ask para incluir el spread.
+        val pendingSignals = JSONArray(analysisPrefs.getString("eurusd_pending_signals", "[]") ?: "[]")
+        var simulatedWins = analysisPrefs.getInt("eurusd_sim_wins", 0)
+        var simulatedLosses = analysisPrefs.getInt("eurusd_sim_losses", 0)
+        for (index in pendingSignals.length() - 1 downTo 0) {
+            val pending = pendingSignals.optJSONObject(index) ?: continue
+            if (nowMillis - pending.optLong("createdAt", nowMillis) >= 300000L) {
+                val direction = pending.optString("direction")
+                val entryPrice = pending.optDouble("entryPrice", Double.NaN)
+                val simulatedPips = when (direction) {
+                    "BUY" -> (bid - entryPrice) * 10000.0
+                    "SELL" -> (entryPrice - ask) * 10000.0
+                    else -> Double.NaN
+                }
+                if (simulatedPips.isFinite()) {
+                    if (simulatedPips > 0.0) simulatedWins++ else simulatedLosses++
+                    pendingSignals.remove(index)
+                }
+            }
+        }
+        analysisPrefs.edit()
+            .putString("eurusd_pending_signals", pendingSignals.toString())
+            .putInt("eurusd_sim_wins", simulatedWins)
+            .putInt("eurusd_sim_losses", simulatedLosses)
+            .apply()
+        val simulatedTotal = simulatedWins + simulatedLosses
+        val simulatedWinRate = if (simulatedTotal > 0) simulatedWins * 100.0 / simulatedTotal else 0.0
+        val simulatedStats = "\nPrueba simulada a 5 min: $simulatedWins aciertos / $simulatedLosses fallos (" +
+            String.format(Locale.US, "%.1f", simulatedWinRate) + "%); pendientes: " + pendingSignals.length()
+
+        val lastAnalyzedCandle = analysisPrefs.getLong("last_eurusd_m1_candle", 0L)
+        if (last.time <= lastAnalyzedCandle) {
+            return "EUR/USD · M1\nSEÑAL: WAIT\nEsta vela M1 cerrada ya fue analizada. Espera al cierre de la siguiente vela para una nueva señal."
+        }
+        val atrPips = atrValue * 10000.0
+        val spreadPips = (ask - bid) * 10000.0
+        // En M1 no se permite una señal si el spread consume una parte excesiva
+        // del rango medio: evita recomendar entradas con coste mayor que el movimiento esperado.
+        val maxAllowedSpreadPips = min(0.8, atrPips * 0.5)
+        val spreadAcceptable = spreadPips <= maxAllowedSpreadPips
         val candleRange = max(0.0000001, last.high - last.low)
         val bodyRatio = abs(last.close - last.open) / candleRange
         val closePosition = (last.close - last.low) / candleRange
@@ -253,6 +345,7 @@ class FloatingService : Service() {
         val sellCore = sellChecks[0] && sellChecks[1] && sellChecks[4]
 
         val signal = when {
+            !spreadAcceptable -> "WAIT"
             buyCore && buyScore >= 6 -> "BUY"
             sellCore && sellScore >= 6 -> "SELL"
             else -> "WAIT"
@@ -266,6 +359,7 @@ class FloatingService : Service() {
             "BUY" -> "Tendencia alcista con confirmaciones técnicas."
             "SELL" -> "Tendencia bajista con confirmaciones técnicas."
             else -> when {
+                !spreadAcceptable -> "Spread demasiado alto para el ATR actual: se evita la entrada."
                 !buyCore && !sellCore -> "Falta alineación de tendencia y fuerza."
                 adxValue < 18.0 -> "Movimiento débil o lateral: ADX inferior a 18."
                 rsiValue > 68.0 -> "Impulso alto: evita perseguir una posible sobrecompra."
@@ -273,9 +367,28 @@ class FloatingService : Service() {
                 else -> "Las confirmaciones no están suficientemente alineadas."
             }
         }
-        val atrPips = atrValue * 10000.0
-        val spreadPips = (ask - bid) * 10000.0
-        return "EUR/USD · M1\nSEÑAL: $signal\nPrecio medio: " + String.format(Locale.US, "%.5f", mid) +
+        val candleClose = last.close
+        val midToClosePips = (mid - candleClose) * 10000.0
+        // Guardar BUY/SELL como señal simulada; no se ejecutan operaciones reales.
+        if (signal == "BUY" || signal == "SELL") {
+            val newPending = JSONObject()
+                .put("direction", signal)
+                .put("entryPrice", if (signal == "BUY") ask else bid)
+                .put("createdAt", nowMillis)
+                .put("candleTime", last.time)
+            pendingSignals.put(newPending)
+        }
+        // Recordar la vela evaluada para impedir repetir señales en la misma vela.
+        analysisPrefs.edit()
+            .putLong("last_eurusd_m1_candle", last.time)
+            .putString("eurusd_pending_signals", pendingSignals.toString())
+            .apply()
+        return "EUR/USD · M1\nSEÑAL: $signal\nVela M1 cerrada: confirmada\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
+            "\nBid externo: " + String.format(Locale.US, "%.5f", bid) +
+            "\nAsk externo: " + String.format(Locale.US, "%.5f", ask) +
+            "\nÚltimo cierre M1: " + String.format(Locale.US, "%.5f", candleClose) +
+            "\nDiferencia medio/cierre: " + String.format(Locale.US, "%.1f", midToClosePips) + " pips" +
+            "\nEdad cotización: " + String.format(Locale.US, "%.1f", quoteAge) + " s" +
             "\nEMA 9: " + String.format(Locale.US, "%.5f", ema9) +
             "\nEMA 21: " + String.format(Locale.US, "%.5f", ema21) +
             "\nRSI 14: " + String.format(Locale.US, "%.1f", rsiValue) +
@@ -284,7 +397,8 @@ class FloatingService : Service() {
             "\nConfirmaciones: $score/7" +
             "\nSpread externo: " + String.format(Locale.US, "%.1f", spreadPips) + " pips" +
             "\n$reason" +
-            "\n\nDatos externos de referencia; no son una conexión directa a tu cuenta XM. Confirma precio y spread en MT5. Las señales no garantizan resultados."
+            simulatedStats +
+            "\n\nFuente externa BiQuote; no es una conexión directa a tu cuenta XM. Compara Bid externo con el precio de MT5. Las señales no garantizan resultados."
     }
 
     private fun showPanel() {

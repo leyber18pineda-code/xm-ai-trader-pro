@@ -27,7 +27,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
         val info = TextView(this).apply {
-            text = "Activa el permiso para mostrar la burbuja sobre XM.\n\nEsta versión inicial no recibe cotizaciones ni genera señales reales."
+            text = "Activa el permiso para mostrar la burbuja sobre XM.\n\nLa app analiza EUR/USD M1 con cotizaciones externas de referencia. No está conectada directamente a tu cuenta XM/MT5 y no ejecuta operaciones."
             textSize = 16f
             setTextColor(Color.LTGRAY)
             gravity = Gravity.CENTER
