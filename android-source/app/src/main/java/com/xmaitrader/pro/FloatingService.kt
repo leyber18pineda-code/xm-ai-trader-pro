@@ -315,7 +315,7 @@ class FloatingService : Service() {
             .apply()
         val simulatedTotal = simulatedWins + simulatedLosses
         val simulatedWinRate = if (simulatedTotal > 0) simulatedWins * 100.0 / simulatedTotal else 0.0
-        val simulatedStats = "\nPrueba simulada (resultado al revisar después de 5 min): $simulatedWins aciertos / $simulatedLosses fallos ("
+        val simulatedStats = "\nPrueba simulada (resultado al revisar después de 5 min): $simulatedWins aciertos / $simulatedLosses fallos (" +
             String.format(Locale.US, "%.1f", simulatedWinRate) + "%); expiradas: $simulatedExpired; pendientes: " + pendingSignals.length()
 
         val lastAnalyzedCandle = analysisPrefs.getLong("last_eurusd_m1_candle", 0L)
