@@ -301,21 +301,18 @@ class FloatingService : Service() {
             val pending = pendingSignals.optJSONObject(index) ?: continue
             val signalAge = nowMillis - pending.optLong("createdAt", nowMillis)
             if (signalAge >= 300000L) {
-                // Solo contabilizar el resultado si se revisa dentro de los 30 s
-                // posteriores al horizonte de 5 minutos. Si llega tarde, expira.
-                if (signalAge <= 330000L) {
-                    val direction = pending.optString("direction")
-                    val entryPrice = pending.optDouble("entryPrice", Double.NaN)
-                    val simulatedPips = when (direction) {
-                        "BUY" -> (bid - entryPrice) * 10000.0
-                        "SELL" -> (entryPrice - ask) * 10000.0
-                        else -> Double.NaN
-                    }
-                    if (simulatedPips.isFinite()) {
-                        if (simulatedPips > 0.0) simulatedWins++ else simulatedLosses++
-                    } else {
-                        simulatedExpired++
-                    }
+                // Registrar en la primera revisión posterior a 5 minutos.
+                // La revisión puede ser tardía: se etiqueta como resultado al revisar,
+                // no como precio exacto del segundo 5:00.
+                val direction = pending.optString("direction")
+                val entryPrice = pending.optDouble("entryPrice", Double.NaN)
+                val simulatedPips = when (direction) {
+                    "BUY" -> (bid - entryPrice) * 10000.0
+                    "SELL" -> (entryPrice - ask) * 10000.0
+                    else -> Double.NaN
+                }
+                if (simulatedPips.isFinite()) {
+                    if (simulatedPips > 0.0) simulatedWins++ else simulatedLosses++
                 } else {
                     simulatedExpired++
                 }
@@ -330,7 +327,7 @@ class FloatingService : Service() {
             .apply()
         val simulatedTotal = simulatedWins + simulatedLosses
         val simulatedWinRate = if (simulatedTotal > 0) simulatedWins * 100.0 / simulatedTotal else 0.0
-        val simulatedStats = "\nPrueba simulada (5 min, revisión con 30 s de margen): $simulatedWins aciertos / $simulatedLosses fallos (" +
+        val simulatedStats = "\nPrueba simulada (resultado al revisar después de 5 min): $simulatedWins aciertos / $simulatedLosses fallos ("
             String.format(Locale.US, "%.1f", simulatedWinRate) + "%); expiradas: $simulatedExpired; pendientes: " + pendingSignals.length()
 
         val lastAnalyzedCandle = analysisPrefs.getLong("last_eurusd_m1_candle", 0L)
