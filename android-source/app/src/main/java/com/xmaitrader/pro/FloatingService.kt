@@ -235,20 +235,8 @@ class FloatingService : Service() {
             return "EUR/USD · M1\nSEÑAL: WAIT\nLa cotización recibida no es válida."
         }
 
-        // Exigir una referencia Bid reciente introducida desde MT5 antes de habilitar señales.
-        val referencePrefs = getSharedPreferences("xm_ai_trader_pro", MODE_PRIVATE)
-        val mt5Bid = referencePrefs.getString("mt5_bid_reference", null)?.toDoubleOrNull()
-        val mt5SavedAt = referencePrefs.getLong("mt5_bid_reference_time", 0L)
-        val mt5ReferenceAge = System.currentTimeMillis() - mt5SavedAt
-        if (mt5Bid == null || mt5Bid <= 0.0 || mt5ReferenceAge !in 0L..30000L) {
-            return "EUR/USD · M1\\nSEÑAL: WAIT\\nPrimero escribe el precio BID que ves en MT5 y pulsa GUARDAR BID.\\nLa referencia debe tener menos de 30 segundos."
-        }
-        val mt5DifferencePips = abs(bid - mt5Bid) * 10000.0
-        if (mt5DifferencePips > 1.5) {
-            return "EUR/USD · M1\\nSEÑAL: WAIT\\nDiferencia con MT5: " +
-                String.format(Locale.US, "%.1f", mt5DifferencePips) +
-                " pips. Supera el límite de 1.5 pips; no se permite señal.\\nActualiza el BID de MT5 y vuelve a analizar."
-        }
+        // La cotización Bid/Ask se obtiene automáticamente de la fuente externa.
+        // No se solicita un precio manual de MT5 porque Android no expone su feed a esta app.
 
         val candleData = openJson("https://biquote.io/api/EURUSD/ohlc?interval=1m&limit=100")
         val barsJson = candleData.optJSONArray("bars") ?: throw Exception("La API no devolvió velas M1")
@@ -422,7 +410,7 @@ class FloatingService : Service() {
             "\nSpread externo: " + String.format(Locale.US, "%.1f", spreadPips) + " pips" +
             "\n$reason" +
             simulatedStats +
-            "\n\nFuente externa BiQuote; no es una conexión directa a tu cuenta XM. Compara Bid externo con el precio de MT5. Las señales no garantizan resultados."
+            "\n\nCotización automática externa BiQuote; no es una conexión directa a XM/MT5. Verifica el precio en MT5 antes de cualquier decisión. Las señales no garantizan resultados."
     }
 
     private fun showPanel() {
@@ -440,30 +428,8 @@ class FloatingService : Service() {
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
         }
         val subtitle = TextView(this).apply {
-            text = "Analizador técnico EUR/USD · M1"; textSize = 13f
+            text = "EUR/USD · M1 | Cotización automática externa"; textSize = 13f
             setTextColor(Color.LTGRAY); setPadding(0, 8, 0, 16)
-        }
-        val mt5BidInput = EditText(this).apply {
-            hint = "Introduce aquí el BID de EUR/USD que muestra MT5"
-            setSingleLine(true)
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.LTGRAY)
-        }
-        val saveMt5Bid = Button(this).apply {
-            text = "GUARDAR BID MT5"
-            setOnClickListener {
-                val value = mt5BidInput.text.toString().trim().toDoubleOrNull()
-                if (value == null || value <= 0.0) {
-                    subtitle.text = "Precio no válido. Escribe el BID de MT5 con punto decimal."
-                } else {
-                    getSharedPreferences("xm_ai_trader_pro", MODE_PRIVATE).edit()
-                        .putString("mt5_bid_reference", value.toString())
-                        .putLong("mt5_bid_reference_time", System.currentTimeMillis())
-                        .apply()
-                    subtitle.text = "BID MT5 guardado. Pulsa ANALIZAR ahora."
-                }
-            }
         }
         val analyze = Button(this).apply {
             text = "ANALIZAR"
@@ -487,7 +453,7 @@ class FloatingService : Service() {
                 panel = null
             }
         }
-        box.addView(title); box.addView(subtitle); box.addView(mt5BidInput); box.addView(saveMt5Bid); box.addView(analyze); box.addView(close)
+        box.addView(title); box.addView(subtitle); box.addView(analyze); box.addView(close)
         val p = params(680, WindowManager.LayoutParams.WRAP_CONTENT).apply {
             width = (resources.displayMetrics.widthPixels * 0.88f).toInt()
             x = (resources.displayMetrics.widthPixels * 0.06f).toInt()
