@@ -320,7 +320,7 @@ class FloatingService : Service() {
 
         val lastAnalyzedCandle = analysisPrefs.getLong("last_eurusd_m1_candle", 0L)
         if (last.time <= lastAnalyzedCandle) {
-            return "EUR/USD · M1\nSEÑAL: WAIT\nEsta vela M1 cerrada ya fue analizada. Espera al cierre de la siguiente vela para una nueva señal."
+            return "EUR/USD · M1\nSEÑAL: WAIT\nEsta vela M1 cerrada ya fue analizada. Espera al cierre de la siguiente vela para una nueva señal." + simulatedStats
         }
         val atrPips = atrValue * 10000.0
         val spreadPips = (ask - bid) * 10000.0
