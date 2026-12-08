@@ -315,7 +315,9 @@ class FloatingService : Service() {
             .apply()
         val simulatedTotal = simulatedWins + simulatedLosses
         val simulatedWinRate = if (simulatedTotal > 0) simulatedWins * 100.0 / simulatedTotal else 0.0
-        val simulatedStats = "\nPrueba simulada (resultado al revisar después de 5 min): $simulatedWins aciertos / $simulatedLosses fallos (" +
+        val registeredSignals = analysisPrefs.getInt("eurusd_signals_registered", 0)
+        val simulatedStats = "\nSeñales BUY/SELL registradas: $registeredSignals/20" +
+            "\nPrueba simulada (resultado al revisar después de 5 min): $simulatedWins aciertos / $simulatedLosses fallos (" +
             String.format(Locale.US, "%.1f", simulatedWinRate) + "%); expiradas: $simulatedExpired; pendientes: " + pendingSignals.length()
 
         val lastAnalyzedCandle = analysisPrefs.getLong("last_eurusd_m1_candle", 0L)
@@ -392,6 +394,8 @@ class FloatingService : Service() {
                 .put("createdAt", nowMillis)
                 .put("candleTime", last.time)
             pendingSignals.put(newPending)
+            val registeredSignals = analysisPrefs.getInt("eurusd_signals_registered", 0) + 1
+            analysisPrefs.edit().putInt("eurusd_signals_registered", registeredSignals).apply()
         }
         // Recordar la vela evaluada para impedir repetir señales en la misma vela.
         analysisPrefs.edit()
