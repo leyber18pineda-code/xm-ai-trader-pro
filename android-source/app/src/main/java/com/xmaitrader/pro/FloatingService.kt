@@ -319,9 +319,12 @@ class FloatingService : Service() {
             String.format(Locale.US, "%.1f", simulatedWinRate) + "%); expiradas: $simulatedExpired; pendientes: " + pendingSignals.length()
 
         val lastAnalyzedCandle = analysisPrefs.getLong("last_eurusd_m1_candle", 0L)
+        var analyzedCandles = analysisPrefs.getInt("eurusd_candles_analyzed", 0)
         if (last.time <= lastAnalyzedCandle) {
-            return "EUR/USD · M1\nSEÑAL: WAIT\nEsta vela M1 cerrada ya fue analizada. Espera al cierre de la siguiente vela para una nueva señal." + simulatedStats
+            return "EUR/USD · M1\nSEÑAL: WAIT\nVelas analizadas: $analyzedCandles\nEsta vela M1 cerrada ya fue analizada. Espera al cierre de la siguiente vela para una nueva señal." + simulatedStats
         }
+        analyzedCandles++
+        analysisPrefs.edit().putInt("eurusd_candles_analyzed", analyzedCandles).apply()
         val atrPips = atrValue * 10000.0
         val spreadPips = (ask - bid) * 10000.0
         // En M1 no se permite una señal si el spread consume una parte excesiva
@@ -395,7 +398,7 @@ class FloatingService : Service() {
             .putLong("last_eurusd_m1_candle", last.time)
             .putString("eurusd_pending_signals", pendingSignals.toString())
             .apply()
-        return "EUR/USD · M1\nSEÑAL: $signal\nVela M1 cerrada: confirmada\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
+        return "EUR/USD · M1\nSEÑAL: $signal\nVelas analizadas: $analyzedCandles\nVela M1 cerrada: confirmada\nPrecio medio externo: " + String.format(Locale.US, "%.5f", mid) +
             "\nBid externo: " + String.format(Locale.US, "%.5f", bid) +
             "\nAsk externo: " + String.format(Locale.US, "%.5f", ask) +
             "\nÚltimo cierre M1: " + String.format(Locale.US, "%.5f", candleClose) +
